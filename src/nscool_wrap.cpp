@@ -1,3 +1,9 @@
+#include <cstdlib>
+#include <cmath>
+#include <stdexcept>
+#include <algorithm>
+#include <sstream>
+#include <fstream>
 #include "nscool_wrap.h"
 
 #ifdef O2SCL_MPI
@@ -100,6 +106,8 @@ nscool_wrap::nscool_wrap(std::string dir) {
   sfn1s0=1;
   sfn3p2=101;
   sfp1s0=3;
+  gap_table=false;
+  gap_n3p2=false;
 
   n1_tc=0.0;
   n1_kf=0.0;
@@ -1298,6 +1306,119 @@ int nscool_wrap::run(int irank) {
 	  sf_lgtau1,sf_lgtau2,sf_lgr,sf_lgr2);
   return iret;
 };
+
+void nscool_wrap::load_gap_table(std::string fname) {
+  std::ifstream fin(fname.c_str());
+  if (!fin) {
+    throw std::runtime_error("gap table: cannot open "+fname);
+  }
+  std::vector<double> k, dp, dl, dn;
+  std::string line;
+  int ncol=0;
+  while (std::getline(fin,line)) {
+    size_t c=line.find_first_not_of(" \t\r");
+    if (c==std::string::npos || line[c]=='#') continue;
+    std::istringstream is(line);
+    std::vector<double> v;
+    std::string tok;
+    while (is >> tok) {
+      char *end;
+      double x=std::strtod(tok.c_str(),&end);
+      if (*end!='\0') {
+	throw std::runtime_error("gap table: not a number in "+fname+
+				 ": '"+line+"'");
+      }
+      v.push_back(x);
+    }
+    if (v.size()!=3 && v.size()!=4) {
+      throw std::runtime_error("gap table: need 3 or 4 numbers per line in "+
+			       fname+": '"+line+"'");
+    }
+    if (ncol==0) ncol=v.size();
+    if ((int)v.size()!=ncol) {
+      throw std::runtime_error("gap table: rows of different length in "+
+			       fname);
+    }
+    for (size_t j=0;j<v.size();j++) {
+      if (!std::isfinite(v[j]) || v[j]<0.0) {
+	throw std::runtime_error("gap table: negative or non-finite value in "+
+				 fname+": '"+line+"'");
+      }
+    }
+    if (!k.empty() && v[0]<=k.back()) {
+      throw std::runtime_error("gap table: k_F not increasing in "+fname);
+    }
+    k.push_back(v[0]); dp.push_back(v[1]); dl.push_back(v[2]);
+    if (ncol==4) dn.push_back(v[3]);
+  }
+  if (k.size()<2) {
+    throw std::runtime_error("gap table: fewer than 2 rows in "+fname);
+  }
+  gap_k=k; gap_dp=dp; gap_dl=dl; gap_dn=dn;
+  gap_n3p2=(ncol==4);
+  gap_file=fname;
+  gap_table=true;
+  return;
+}
+
+void nscool_wrap::tc_table(int ichan, int n, const double *kf, double *tc) {
+  // k_B T_c = 0.5669 Delta(0) for the singlets (BCS: Delta = 1.764 k_B T_c),
+  // 0.1187 Delta(0) for the 3P2 triplet (Ho+2015 eq. 3); 1 MeV = 1.160452e10 K
+  const double mev_to_tc=1.160452e10*((ichan==3) ? 0.1187 : 1.0/1.764);
+  const std::vector<double> &d=(ichan==1) ? gap_dp :
+    ((ichan==2) ? gap_dl : gap_dn);
+  std::vector<double> &kf_used=(ichan==1) ? kf_p_used :
+    ((ichan==2) ? kf_l_used : kf_n_used);
+  std::vector<double> &tc_used=(ichan==1) ? tc_p_used :
+    ((ichan==2) ? tc_l_used : tc_n_used);
+  kf_used.assign(kf,kf+n);
+  tc_used.resize(n);
+  size_t m=gap_k.size();
+  for (int i=0;i<n;i++) {
+    double k=kf[i], delta=0.0;
+    if (k>=gap_k[0] && k<=gap_k[m-1]) {
+      size_t j=std::upper_bound(gap_k.begin(),gap_k.end(),k)-gap_k.begin();
+      if (j>=m) j=m-1;
+      if (j<1) j=1;
+      double w=(k-gap_k[j-1])/(gap_k[j]-gap_k[j-1]);
+      delta=d[j-1]+w*(d[j]-d[j-1]);
+    }
+    tc[i]=std::max(1.0,mev_to_tc*delta);
+    tc_used[i]=tc[i];
+  }
+  return;
+}
+
+extern "C" void nscool_tc_table_(int *irank, int *ichan, int *n,
+				 double *kf, double *tc, int *found) {
+  nscool_wrap *nw=nscool_wrap_ptrs[*irank];
+  if (*ichan==4) {
+    // record only: the neutron T_c of every zone as finally used (1S0 and 3P2)
+    nw->kf_n_used.assign(kf,kf+*n);
+    nw->tc_n_used.assign(tc,tc+*n);
+    *found=0;
+    return;
+  }
+  if (*ichan<1 || *ichan>3) {
+    *found=0;
+    return;
+  }
+  if (!nw->gap_table || (*ichan==3 && !nw->gap_n3p2)) {
+    // No table for this channel: leave the built-in T_c. Record it for the
+    // dump (for 3P2 Fortran records the final neutron T_c itself, ichan 4).
+    if (*ichan!=3) {
+      std::vector<double> &kf_used=(*ichan==1) ? nw->kf_p_used : nw->kf_l_used;
+      std::vector<double> &tc_used=(*ichan==1) ? nw->tc_p_used : nw->tc_l_used;
+      kf_used.assign(kf,kf+*n);
+      tc_used.assign(tc,tc+*n);
+    }
+    *found=0;
+    return;
+  }
+  nw->tc_table(*ichan,*n,kf,tc);
+  *found=1;
+  return;
+}
 
 extern "C" void nscool_gaps_
 (int *irank, double *sfn1s0, double *n1tc, double *n1kf, double *n1dk,

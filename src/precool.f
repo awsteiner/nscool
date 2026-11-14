@@ -933,6 +933,7 @@ c     *********************************************************************
       
       dimension kfp(0:isize),kfn(0:isize),
      2     kfla(0:isize),kfqu(0:isize),kfqd(0:isize),kfqs(0:isize)
+      dimension tcn3tab(0:isize)
       
       dimension tcn(0:isize),tcp(0:isize),tcla(0:isize),
      2     tcsm(0:isize),tcs0(0:isize),tcsp(0:isize),
@@ -1022,6 +1023,21 @@ c     Ioffe gaps:
 c     ***** 3p2 neutron superfluidity *************************************
       isf=-1
 c     isf will be the largest zone number at which triplet pairing is present
+c     Tabulated 3P2 gap (plug gap table, 4th column): replaces the built-in
+c     models below with the minimal-cooling rule -- the larger of the 1S0
+c     and 3P2 T_c in each zone, 3P2 region contiguous from the centre.
+      ichan=3
+      icount=idrip+1
+      call nscool_tc_table(irank,ichan,icount,kfn,tcn3tab,ifound)
+      if (ifound.eq.1) then
+         do i=0,idrip
+            if (tcn3tab(i).ge.tcn(i)) then
+               tcn(i)=tcn3tab(i)
+               if (isf.eq.i-1) isf=i
+            end if
+         end do
+         goto 7301
+      end if
       if(sfn3p2.eq.1.)then
          do i=0,idrip
             temp=tcn3_hgrr(kfn(i))*fn3p2
@@ -1146,6 +1162,11 @@ c     Uniform Tc gap:
          end do
          isf=icore
       end if
+ 7301 continue
+c     record the neutron T_c of every zone as used (plug's T_c dump)
+      ichan=4
+      icount=idrip+1
+      call nscool_tc_table(irank,ichan,icount,kfn,tcn,ifound)
 c     ***** 1s0 proton superconductivity **********************************
       if(sfp1s0.eq.1.)then
          do i=0,icore
@@ -1222,6 +1243,15 @@ c     ***** 1s0 Lambda superfluidity **************************************
             tcla(i)=max(1.d0,tcla1_bb(kfla(i),bar(i)))*fl1s0
          end do
       end if 
+c     ***** Tabulated 1s0 gaps (plug: file of k_F, Delta_p, Delta_Lambda) **
+c     If the C++ wrapper holds a gap table, it overrides the proton and
+c     Lambda 1s0 T_c of every core zone (see nscool_wrap::tc_table);
+c     otherwise ifound=0 and the models above stand.
+      ichan=1
+      icount=icore+1
+      call nscool_tc_table(irank,ichan,icount,kfp,tcp,ifound)
+      ichan=2
+      call nscool_tc_table(irank,ichan,icount,kfla,tcla,ifound)
 c     ***** Quark pairing *************************************************
 c$$$  open(unit=32,file=f_quark_tc,status='old',err=6616)
 c$$$  read(32,*)

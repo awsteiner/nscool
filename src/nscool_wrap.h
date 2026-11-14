@@ -309,6 +309,36 @@ class nscool_wrap {
   /** \brief Parameter for the envelope composition
    */
   double eta;
+
+  /** \name Tabulated 1S0 gaps (proton, Lambda)
+
+      Loaded by load_gap_table() from a text file of three or four
+      columns, k_F [fm^-1], Delta_p [MeV], Delta_Lambda [MeV] and
+      optionally Delta_n3P2 [MeV] (zero-temperature gaps; '#' lines are
+      comments). When loaded, they replace NSCool's built-in proton and
+      Lambda 1S0 models and, with a fourth column, the neutron 3P2 model:
+      Fortran (get_Tc in precool.f) calls nscool_tc_table_() for each
+      channel and zone. T_c = 0.5669 Delta / k_B for the singlets (BCS) and
+      0.1187 Delta / k_B for the triplet (Ho et al. 2015, eq. 3), floored
+      at 1 K like the built-in models. Outside the tabulated k range the
+      gap is zero. The scale factors fp1s0, fl1s0, fn3p2 are not applied
+      to a table.
+  */
+  //@{
+  bool gap_table;
+  std::string gap_file;
+  std::vector<double> gap_k, gap_dp, gap_dl, gap_dn;
+  /// true when the table has the fourth (neutron 3P2) column
+  bool gap_n3p2;
+  /// k_F and T_c of each core zone as handed to Fortran (last run)
+  std::vector<double> kf_p_used, tc_p_used, kf_l_used, tc_l_used,
+    kf_n_used, tc_n_used;
+  /// Read the table; throws std::runtime_error on a malformed file
+  void load_gap_table(std::string fname);
+  /// Fill tc[0..n-1] [K] from kf[0..n-1] [fm^-1]; ichan 1 = proton,
+  /// 2 = Lambda, 3 = neutron 3P2
+  void tc_table(int ichan, int n, const double *kf, double *tc);
+  //@}
   
   /** \name Superfluid parameters
    */
@@ -864,6 +894,16 @@ extern "C" void nscool_gaps_(int *irank, double *sfn1s0,
 			     double *sfn3p2, double *n3tc, double *n3kf,
 			     double *n3dk, double *sfp1s0,
 			     double *p1tc, double *p1kf, double *p1dk); 
+
+/** \brief Tabulated gap T_c for one channel (1 = p 1S0, 2 = Lambda 1S0,
+    3 = neutron 3P2)
+
+    Sets *found = 1 and fills tc[0..*n-1] if a gap table is loaded,
+    otherwise sets *found = 0 and leaves tc untouched. Either way the
+    k_F and T_c in use are recorded (kf_p_used, tc_p_used, ...).
+*/
+extern "C" void nscool_tc_table_(int *irank, int *ichan, int *n,
+				 double *kf, double *tc, int *found);
 
 /// Main output function
 extern "C" void nscool_main_out_(int *irank, double *time, double *tptr,
